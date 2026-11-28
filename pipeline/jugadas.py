@@ -3,6 +3,7 @@
 Uso:  python jugadas.py                     edita todas las jugadas del txt
       python jugadas.py --prueba            edita en _pipeline/trabajo/prueba_jugadas, NO toca el txt ni borra nada
       python jugadas.py --solo 12.34.58     solo los bloques cuyo video contenga ese texto (se puede repetir)
+      python jugadas.py --parte 2/3         en paralelo: esta ventana hace solo 1 de cada 3 bloques (empezando por el 2o)
       python jugadas.py --test              comprueba el lector del txt (sin Gemini ni ffmpeg)
 
 Formato de jugadas.txt (las rutas pueden ir completas y entre comillas):
@@ -29,6 +30,7 @@ import json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 import numpy as np
 import marcadores as M
+from contextlib import contextmanager
 
 BASE = Path(__file__).resolve().parent
 _NW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -119,6 +121,37 @@ def enlazar(b):
         j["ganchos"] = [g for g in b["jugadas"] if g.get("padre") is j]
 
 
+@contextmanager
+def candado(carpeta):
+    """Solo una ventana a la vez escribe el txt, las fichas o elige nombre de clip (trabajo en paralelo)."""
+    f = open(Path(carpeta) / "jugadas.lock", "a+")
+    try:
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt; f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl; fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                time.sleep(0.3)
+        yield
+    finally:
+        try:
+            if os.name == "nt":
+                import msvcrt; f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        f.close()
+
+
+def anotar(ruta, clave, valor):
+    """Anade una entrada a un json releyendolo antes (otras ventanas pueden haber escrito)."""
+    d = json.loads(ruta.read_text(encoding="utf-8")) if ruta.exists() else {}
+    d[clave] = valor
+    ruta.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def quitar_lineas(ruta, textos):
     """Borra esas lineas del txt. Busca por el texto: no importa si Juanjo cambio el txt mientras tanto."""
     raw = ruta.read_text(encoding="utf-8-sig")
@@ -174,23 +207,52 @@ def trozos(rutas, partes):
     return res
 
 
-def render(partes, dst):
+def mapear(partes, segs):
+    """Tramos (ini, fin, vel) en el tiempo del corte unido -> [(video, desde, hasta, vel)] en las grabaciones."""
+    res, base = [], 0.0
+    bordes = []
+    for src, a, b in partes:
+        bordes.append((base, base + b - a, src, a)); base += b - a
+    for i0, i1, v in segs:
+        for t0, t1, src, a in bordes:
+            x0, x1 = max(i0, t0), min(i1, t1)
+            if x1 - x0 > 0.01:
+                res.append((src, a + x0 - t0, a + x1 - t0, v))
+    return res
+
+
+def barra(frac, ancho=25):
+    k = max(0, min(ancho, int(frac * ancho)))
+    return f"[{'#' * k}{'.' * (ancho - k)}] {frac * 100:3.0f}%"
+
+
+def render(partes, dst, rapido=False, texto="Montando"):
     ent, fil = [], ""
+    total = sum((b - a) / (v[0] if v else 1) for _, a, b, *v in partes) or 1
     for i, (src, a, b, *v) in enumerate(partes):
         v = v[0] if v else 1
         ent += ["-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", str(src)]
         tempo = "".join(f",atempo={t}" for t in ([2, 2] if v == 4 else [v] if v > 1 else []))
-        fil += f"[{i}:v]setpts=(PTS-STARTPTS)/{v}[v{i}];[{i}:a]asetpts=PTS-STARTPTS{tempo}[a{i}];"
+        esc = ",scale=-2:720" if rapido else ""
+        fil += f"[{i}:v]setpts=(PTS-STARTPTS)/{v}{esc}[v{i}];[{i}:a]asetpts=PTS-STARTPTS{tempo}[a{i}];"
     fil += "".join(f"[v{i}][a{i}]" for i in range(len(partes))) + f"concat=n={len(partes)}:v=1:a=1[v][a]"
     error = ""
-    for enc in (["-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "16", "-b:v", "0"],
-                ["-c:v", "libx264", "-preset", "slow", "-crf", "16"]):
-        r = subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", *ent, "-filter_complex", fil,
-                            "-map", "[v]", "-map", "[a]", *enc, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-                            str(dst)], capture_output=True, text=True, creationflags=_NW)
-        if r.returncode == 0:
+    encs = ([["-c:v", "h264_nvenc", "-preset", "p1", "-cq", "28"], ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28"]]
+            if rapido else
+            [["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "16", "-b:v", "0"],
+             ["-c:v", "libx264", "-preset", "slow", "-crf", "16"]])
+    for enc in encs:
+        r = subprocess.Popen(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", *ent,
+                              "-filter_complex", fil, "-map", "[v]", "-map", "[a]", *enc, "-c:a", "aac", "-b:a", "192k",
+                              "-movflags", "+faststart", str(dst)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, creationflags=_NW)
+        for linea in r.stdout:   # barra de carga de este clip
+            if linea.startswith("out_time_us=") and linea[12:].strip().isdigit():
+                print(f"\r  {texto:9} {barra(int(linea[12:]) / 1e6 / total)}", end="", flush=True)
+        error = r.stderr.read()
+        print(f"\r  {texto:9} {barra(1)}")
+        if r.wait() == 0:
             return
-        error = r.stderr
     raise RuntimeError("ffmpeg no pudo cortar la jugada: " + error[-300:])
 
 
@@ -234,7 +296,7 @@ def describir(clip, nota, n_kills):
     esquema["properties"] = {k: v for k, v in A.ESQUEMA["properties"].items() if k != "clip"}
     esquema["required"] = [k for k in A.ESQUEMA["required"] if k != "clip"]
     tmp = A.TMP; tmp.mkdir(parents=True, exist_ok=True)
-    p1 = tmp / "jug_todo.mp4"
+    p1 = tmp / f"jug_todo_{os.getpid()}.mp4"
     proxy(clip, p1, "scale=-2:540,fps=2")
     cli = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     A.MODELO = A.MODELO or A.elegir_modelo(cli)
@@ -324,6 +386,8 @@ def main():
         return test()
     prueba = "--prueba" in args
     solo = [args[k + 1] for k, a in enumerate(args) if a == "--solo" and k + 1 < len(args)]
+    parte = next((args[k + 1] for k, a in enumerate(args) if a == "--parte" and k + 1 < len(args)), "1/1")
+    p_i, p_n = (int(x) for x in parte.split("/"))
     import analizar as A   # carga config y la clave de Gemini
     raiz = Path(A.cfg["carpeta_grabaciones"])
     txt = buscar_txt(raiz)
@@ -334,11 +398,11 @@ def main():
     mejores.mkdir(parents=True, exist_ok=True)
     f_fichas = destino / "fichas_prueba.json" if prueba else A.SALIDA
     f_mejor = destino / "mejor_jugada_prueba.json" if prueba else A.TRABAJO / "mejor_jugada.json"
-    fichas = json.loads(f_fichas.read_text(encoding="utf-8")) if f_fichas.exists() else {}
-    mj = json.loads(f_mejor.read_text(encoding="utf-8")) if f_mejor.exists() else {}
+    lock = A.TRABAJO
     bloques = leer(txt.read_text(encoding="utf-8-sig"))
     if solo:
         bloques = [b for b in bloques if any(s in v for s in solo for v in b["videos"])]
+    bloques = bloques[p_i - 1::p_n]
     total = sum(1 for b in bloques for j in b["jugadas"] if not j["padre"])
     print(f"{txt}\n{total} clips en {len(bloques)} bloques." + ("  (PRUEBA: no se toca el txt ni se borra nada)" if prueba else ""))
     hechas, k = 0, 0
@@ -352,14 +416,17 @@ def main():
         else:
             for j in [j for j in b["jugadas"] if not j["padre"]]:
                 k += 1
-                print(f"\n[{k}/{total}] {' + '.join(v[-30:] for v in b['videos'])}  {texto_tramo(j)}"
+                print(f"\n=== TOTAL {barra((k - 1) / total)}  clip {k} de {total} (parte {parte}) ===")
+                if os.name == "nt":
+                    os.system(f"title BF6 jugadas {parte}: clip {k} de {total}")
+                print(f"[{k}/{total}] {' + '.join(v[-30:] for v in b['videos'])}  {texto_tramo(j)}"
                       + (" *" if j["mejor"] else "") + (f"  # {j['nota']}" if j["nota"] else ""))
                 tmp = destino / f"_cortando_{os.getpid()}.mp4"
                 try:
                     partes = trozos(rutas, j["partes"])
                     if len(partes) > 1:
                         print("  Uno: " + " + ".join(f"...{p.name[-22:-8]} {a:.1f}-{c:.1f}" for p, a, c in partes))
-                    render(partes, tmp)
+                    render(partes, tmp, rapido=True, texto="Copia")   # copia ligera (720p) solo para buscar kills y para Gemini
                     ks = M.kills(tmp)   # hit marker naranja, sin Gemini
                     print(f"  {len(ks)} kills en: {', '.join(f'{t:.1f}' for t in ks) or '-'} s")
                     d = describir(tmp, j["nota"], len(ks))
@@ -367,51 +434,55 @@ def main():
                     segs = sin_huecos(ks, duracion(tmp))
                     if len(segs) > 1:
                         print("  Huecos: " + ", ".join(f"{a:.0f}-{b:.0f}" + (f" x{v}" if v > 1 else "") for a, b, v in segs))
-                    cuerpo = [(tmp, a, b, v) for a, b, v in segs]
+                    cuerpo = mapear(partes, segs)   # el clip final sale directo de las grabaciones, 1 sola vez
                     gancho = [trozos(rutas, g["partes"]) for g in j["ganchos"]]
                     # si la jugada de dentro ya esta al principio (menos de 4 s), no se repite
                     delante = [p for g, p in zip(j["ganchos"], gancho)
                                if not (g["partes"][0][0] == j["partes"][0][0] and g["partes"][0][1] - j["partes"][0][1] < 4)]
-                    dst = libre(destino, nombre_clip(d))
-                    if delante or len(segs) > 1:   # la jugada de dentro va al inicio: el video hace loop
-                        g_s = sum(c - a for p in delante for _, a, c in p)
-                        render([t for p in delante for t in p] + cuerpo, dst)
-                        tmp.unlink(missing_ok=True)
+                    g_s = sum(c - a for p in delante for _, a, c in p)   # la jugada de dentro va al inicio: loop
+                    fin = destino / f"_montando_{os.getpid()}.mp4"
+                    render([t for p in delante for t in p] + cuerpo, fin)
+                    tmp.unlink(missing_ok=True)
+                    with candado(lock):
+                        dst = libre(destino, nombre_clip(d))
+                        fin.rename(dst)
                     if delante:
                         d["accion_empieza_s"] = 0
-                        mj[dst.name] = {"mejor_jugada_s": [0, round(g_s, 2)], "motivo": "gancho de jugadas.txt",
-                                        "modelo": "jugadas.txt"}
+                        with candado(lock):
+                            anotar(f_mejor, dst.name, {"mejor_jugada_s": [0, round(g_s, 2)],
+                                                       "motivo": "gancho de jugadas.txt", "modelo": "jugadas.txt"})
                         print(f"  Gancho al inicio: {g_s:.1f} s")
-                    if tmp.exists():
-                        tmp.rename(dst)
                 except Exception as e:
-                    tmp.unlink(missing_ok=True)
+                    tmp.unlink(missing_ok=True); (destino / f"_montando_{os.getpid()}.mp4").unlink(missing_ok=True)
                     if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
                         print("Se acabo el cupo de Gemini por hoy. Relanza manana y sigue donde lo dejo.")
                         return A.mostrar_consumo("jugadas")
                     print(f"  ERROR: {str(e)[:250]}"); continue
-                fichas[dst.name] = d | {"mejor": j["mejor"], "nota": j["nota"], "origen": b["videos"],
-                                        "tramo": texto_tramo(j)}
-                f_fichas.write_text(json.dumps(fichas, ensure_ascii=False, indent=1), encoding="utf-8")
-                f_mejor.write_text(json.dumps(mj, ensure_ascii=False, indent=1), encoding="utf-8")
+                with candado(lock):
+                    anotar(f_fichas, dst.name, d | {"mejor": j["mejor"], "nota": j["nota"], "origen": b["videos"],
+                                                    "tramo": texto_tramo(j)})
                 print(f"  Listo: {dst.name} ({duracion(dst):.1f} s) - {d['tipo']}, {d['arma']}, {d['bajas']} bajas")
                 # jugadas con *: tambien sueltas en "Mejores jugadas"
                 for x, p in ([(j, partes)] if j["mejor"] else []) + [(g, gp) for g, gp in zip(j["ganchos"], gancho) if g["mejor"]]:
-                    m = libre(mejores, (x["nota"] or f"mejor {dst.stem}").replace("/", "-").strip()[:60])
-                    if x is j: shutil.copy2(dst, m)
-                    else: render(p, m)
+                    tm = mejores / f"_copiando_{os.getpid()}.mp4"
+                    if x is j: shutil.copy2(dst, tm)
+                    else: render(p, tm)
+                    with candado(lock):
+                        m = libre(mejores, (x["nota"] or f"mejor {dst.stem}").replace("/", "-").strip()[:60])
+                        tm.rename(m)
                     print(f"  Mejor jugada guardada: {MEJORES}\\{m.name}")
                 hechas += 1
                 if not prueba:
                     b["jugadas"] = [o for o in b["jugadas"] if o is not j and o not in j["ganchos"]]
-                    quitar_lineas(txt, [j["texto"]] + [g["texto"] for g in j["ganchos"]] + ([b["texto"]] if not b["jugadas"] else []))
+                    with candado(lock):
+                        quitar_lineas(txt, [j["texto"]] + [g["texto"] for g in j["ganchos"]] + ([b["texto"]] if not b["jugadas"] else []))
                 time.sleep(7)   # <= 10 peticiones por minuto
             if not prueba and not b["jugadas"]:
                 quedan = {v for o in bloques if o is not b and o["jugadas"] for v in o["videos"]}
                 for r in rutas:
                     if r.name not in quedan and r.exists():
                         papelera(r); print(f"  Grabacion a la papelera: {r.name}")
-    print(f"\n{hechas} clips editados en {destino}.")
+    print(f"\n=== TOTAL {barra(1)} ===\n{hechas} clips editados en {destino}.")
     A.mostrar_consumo("jugadas")
 
 
@@ -442,6 +513,8 @@ def test():
     except ValueError: pass
     assert sin_huecos([5, 7, 30], 40) == [(0.0, 9, 1), (27, 40, 1)]          # hueco largo: se corta
     assert sin_huecos([5, 17], 20) == [(0.0, 7, 1), (7, 14, X), (14, 20, 1)]   # hueco medio: x4
+    P = [("A", 100, 110), ("B", 0, 5)]
+    assert mapear(P, [(0, 4, 1), (4, 8, 4), (12, 15, 1)]) == [("A", 100, 104, 1), ("A", 104, 108, 4), ("B", 2, 5, 1)]
     print("test ok")
 
 
