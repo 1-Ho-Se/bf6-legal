@@ -17,8 +17,8 @@ Formato de jugadas.txt (las rutas pueden ir completas y entre comillas):
 
 Por cada jugada:
  1. Corta el tramo a calidad completa.
- 2. Gemini lo mira (1 peticion): lo describe y cuenta las bajas con un recuadro del centro de la pantalla
-    (hit marker naranja = baja, mas los mensajes de racha).
+ 2. Cuenta los kills sin Gemini (marcadores.py: hit marker naranja junto a la mira, 30 fotos/s) y
+    acelera o corta los huecos largos entre kills. Gemini solo describe la jugada (1 peticion rapida).
  3. Si tiene una jugada dentro, la pone al inicio (asi el video hace loop).
  4. Lo guarda en carpeta_clips_propios ("5 killstreak.mp4") y la ficha en trabajo/analisis_clips.json.
     Las jugadas con * tambien se guardan sueltas en carpeta_clips_propios/Mejores jugadas.
@@ -28,11 +28,10 @@ Las grabaciones que no estan en el txt no se tocan.
 import json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 import numpy as np
+import marcadores as M
 
 BASE = Path(__file__).resolve().parent
 _NW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-CENTRO = "crop=iw*0.40:ih*0.50:iw*0.30:ih*0.25"   # mira + hit marker + mensajes de racha
-FPS_CENTRO = 3      # el hit marker naranja dura poco: 3 fotogramas/s para no perderlo
 FPS_TODO = 1
 MEJORES = "Mejores jugadas"
 HUECO = 8.0                  # si entre dos kills pasa mas que esto, el hueco se acelera o se corta
@@ -214,16 +213,10 @@ def papelera(p):
 
 
 # ---------- Gemini ----------
-PROMPT = """You get 2 videos of the SAME Battlefield 6 play (first person, no commentary).
-Video 1: the whole screen at low quality. Use it to describe the play.
-Video 2: a tight crop of the CENTER of the screen (crosshair). Use it to COUNT KILLS:
-every time a shot hits an enemy a hit marker appears around the crosshair; when that hit marker turns ORANGE
-it is a KILL. On-screen streak/multikill messages near the center also confirm kills.
-Count each orange hit marker once (it may stay visible for a few frames).
-The player's note (a hint, may be empty): "{nota}".
+PROMPT = """This is a Battlefield 6 play (first person, no commentary), at low quality.
+The player made {n} kills in it (already counted). The player's note (a hint, may be empty): "{nota}".
 Return:
-- bajas: number of kills (orange hit markers) in video 2.
-- kills_s: the second of video 2 where each orange hit marker (kill) appears, in order, one number per kill.
+- bajas: {n}.
 - tipo: killstreak = many kills in a row without dying; multikill = several kills in a few seconds; squad_wipe =
   kills a whole enemy squad; sniper = mostly sniper kills at range; objetivo = capturing/defending a point;
   clutch = alone against several and wins; vehiculo = most kills from/against vehicles; otro = anything else.
@@ -233,33 +226,28 @@ Return:
 - resumen: one short English sentence describing the play."""
 
 
-def describir(clip, nota):
+def describir(clip, nota, n_kills):
     import analizar as A
     from google import genai
     from google.genai import types
     esquema = dict(A.ESQUEMA)
     esquema["properties"] = {k: v for k, v in A.ESQUEMA["properties"].items() if k != "clip"}
-    esquema["properties"]["kills_s"] = {"type": "array", "items": {"type": "number"}}
-    esquema["required"] = [k for k in A.ESQUEMA["required"] if k != "clip"] + ["kills_s"]
+    esquema["required"] = [k for k in A.ESQUEMA["required"] if k != "clip"]
     tmp = A.TMP; tmp.mkdir(parents=True, exist_ok=True)
-    p1, p2 = tmp / "jug_todo.mp4", tmp / "jug_centro.mp4"
-    proxy(clip, p1, "scale=-2:540,fps=5")
-    proxy(clip, p2, f"{CENTRO},scale=-2:576,fps={FPS_CENTRO * 2}")
+    p1 = tmp / "jug_todo.mp4"
+    proxy(clip, p1, "scale=-2:540,fps=2")
     cli = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     A.MODELO = A.MODELO or A.elegir_modelo(cli)
     subidos = []
     try:
-        for p in (p1, p2):
+        for p in (p1,):
             f = cli.files.upload(file=str(p))
             while f.state.name == "PROCESSING":
                 time.sleep(3); f = cli.files.get(name=f.name)
             subidos.append(f)
-        partes = [PROMPT.format(nota=nota), "Video 1 (whole screen):",
+        partes = [PROMPT.format(nota=nota, n=n_kills),
                   types.Part(file_data=types.FileData(file_uri=subidos[0].uri, mime_type=subidos[0].mime_type),
-                             video_metadata=types.VideoMetadata(fps=FPS_TODO)),
-                  "Video 2 (center crop):",
-                  types.Part(file_data=types.FileData(file_uri=subidos[1].uri, mime_type=subidos[1].mime_type),
-                             video_metadata=types.VideoMetadata(fps=FPS_CENTRO))]
+                             video_metadata=types.VideoMetadata(fps=FPS_TODO))]
         flash = sorted((n for m in cli.models.list() if re.fullmatch(r"gemini-[\d.]+-flash", n := m.name.split("/")[-1])),
                        key=lambda n: float(n.split("-")[1]), reverse=True)[:3]
         candidatos, r, modelo = [A.MODELO] + [n for n in flash if n != A.MODELO], None, None
@@ -268,7 +256,8 @@ def describir(clip, nota):
                 try:
                     A.apuntar(modelo)
                     r = cli.models.generate_content(model=modelo, contents=partes, config=types.GenerateContentConfig(
-                        response_mime_type="application/json", response_schema=esquema, temperature=0))
+                        response_mime_type="application/json", response_schema=esquema, temperature=0,
+                        media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW))
                     break
                 except Exception as e:
                     if "429" in str(e) and "PerDay" in str(e): candidatos.remove(modelo)
@@ -284,7 +273,7 @@ def describir(clip, nota):
         for f in subidos:
             try: cli.files.delete(name=f.name)
             except Exception: pass
-        p1.unlink(missing_ok=True); p2.unlink(missing_ok=True)
+        p1.unlink(missing_ok=True)
 
 
 def nombre_clip(d):
@@ -371,8 +360,11 @@ def main():
                     if len(partes) > 1:
                         print("  Uno: " + " + ".join(f"...{p.name[-22:-8]} {a:.1f}-{c:.1f}" for p, a, c in partes))
                     render(partes, tmp)
-                    d = describir(tmp, j["nota"])
-                    segs = sin_huecos(d.get("kills_s") or [], duracion(tmp))
+                    ks = M.kills(tmp)   # hit marker naranja, sin Gemini
+                    print(f"  {len(ks)} kills en: {', '.join(f'{t:.1f}' for t in ks) or '-'} s")
+                    d = describir(tmp, j["nota"], len(ks))
+                    d["bajas"], d["kills_s"] = len(ks), ks
+                    segs = sin_huecos(ks, duracion(tmp))
                     if len(segs) > 1:
                         print("  Huecos: " + ", ".join(f"{a:.0f}-{b:.0f}" + (f" x{v}" if v > 1 else "") for a, b, v in segs))
                     cuerpo = [(tmp, a, b, v) for a, b, v in segs]
