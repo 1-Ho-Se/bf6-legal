@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BF6 Clips Legal</title>
+<title>BF6 Clips</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600&family=Source+Sans+3:wght@400;600&display=swap">
 <style>
@@ -29,51 +29,53 @@ h2{font:600 28px/1.15 var(--display);margin:0;text-wrap:balance}
 p,ul,ol{margin:0}
 ul,ol{padding-left:22px;display:grid;gap:8px}
 strong{font-weight:600}
+header.top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.logo{display:flex;align-items:center;gap:10px;text-decoration:none}
+.logo img{width:40px;height:40px;border-radius:8px}
+.hero{display:grid;gap:16px}
+.lead{font-size:20px;color:var(--muted)}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.grid section{padding:20px}
+h3{font:600 22px/1.2 var(--display);margin:0}
+footer{border-top:1px solid var(--rule);padding-top:20px;color:var(--muted);font-size:15px;display:flex;flex-wrap:wrap;gap:16px}
 </style>
 </head>
 <body>
 <main>
-  <header>
-    <div class="brand">BF6 Clips</div>
-    <h1>Privacy Policy and Terms of Service</h1>
-    <nav><a href="#privacy">Privacy Policy</a><a href="#terms">Terms of Service</a></nav>
+  <header class="top">
+    <a class="logo" href="index.html"><img src="icon.png" alt=""><span class="brand">BF6 Clips</span></a>
+    <nav><a href="index.html">Home</a><a href="privacy.html">Privacy Policy</a><a href="terms.html">Terms of Service</a></nav>
   </header>
+  <div class="hero">
+    <h1>Share your best Battlefield 6 moments, automatically</h1>
+    <p class="lead">BF6 Clips is a desktop app for Windows that turns long Battlefield 6 gameplay recordings into short vertical clips and publishes them to TikTok, YouTube Shorts and Instagram Reels.</p>
+  </div>
 
-  <section id="privacy">
-    <h2>Privacy Policy</h2>
-    <p class="date">Last updated: November 9, 2026</p>
-    <p>BF6 Clips is a personal tool used by a single person to publish their own Battlefield 6 gameplay videos to their own TikTok, YouTube and Instagram accounts. It is not offered to the public.</p>
+  <div class="grid">
+    <section><h3>1. Find the plays</h3><p>The app scans your recordings and finds the best moments: multi-kills, killstreaks and clutch plays.</p></section>
+    <section><h3>2. Edit for vertical</h3><p>Each play is cut, cropped to 9:16 and joined into a 45&ndash;60 second compilation, with the original game audio.</p></section>
+    <section><h3>3. Publish</h3><p>You review each video, choose its privacy and caption, and the app posts it to your own accounts at the best time of day.</p></section>
+    <section><h3>4. Learn</h3><p>The app reads the views, likes and comments of your own videos so you can see which clips work best.</p></section>
+  </div>
+
+  <section>
+    <h2>How it works with TikTok</h2>
     <ul>
-      <li><strong>Data used:</strong> the access tokens of the owner's own accounts, the owner's username, and basic information about the videos the owner publishes.</li>
-      <li><strong>Purpose:</strong> only to upload and publish videos to the owner's accounts and to check the status and statistics of those posts.</li>
-      <li><strong>Storage:</strong> all data stays on the owner's personal computer. It is never shared with third parties, never sold and never used for advertising.</li>
-      <li><strong>Deletion:</strong> the owner can revoke access at any time from each platform's settings (on TikTok: Settings and privacy, Security, Apps and services) and delete the local data.</li>
-      <li><strong>Contact:</strong> send a direct message to the BF6 Clips account on TikTok.</li>
-    </ul>
-    <h3 id="youtube">YouTube API Services</h3>
-    <ul>
-      <li>BF6 Clips uses the <strong>YouTube API Services</strong> to upload the owner's videos to the owner's YouTube channel and to read the statistics of those videos (views, likes, comments, watch time).</li>
-      <li>By using BF6 Clips you agree to be bound by the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>.</li>
-      <li>Google's handling of your data is described in the <a href="http://www.google.com/policies/privacy">Google Privacy Policy</a>.</li>
-      <li><strong>Data accessed through YouTube:</strong> the channel name and ID, and the ID, title, description and statistics of the owner's own videos. No data from other channels or users is accessed.</li>
-      <li><strong>Storage and deletion:</strong> this data is stored only in local files on the owner's computer, is never shared, and is refreshed or deleted within 30 days. Public statistics may be kept longer only as allowed by the YouTube API Services additional policies for derived metrics and data storage.</li>
-      <li><strong>Cookies and device data:</strong> BF6 Clips does not use cookies and does not collect information from any device other than the owner's computer.</li>
-      <li><strong>Revoking access:</strong> access can be revoked at any time from the <a href="https://security.google.com/settings/security/permissions">Google security settings page</a>. After revoking, the stored token stops working and the local data can be deleted.</li>
+      <li>You connect your TikTok account once with TikTok Login Kit and can disconnect it at any time.</li>
+      <li>Before each post the app shows a preview of the video, your TikTok account name, the caption, and the privacy options, interaction settings and commercial content disclosure required by TikTok. Nothing is posted until you press Post.</li>
+      <li>Videos are sent with the Content Posting API. Only your own original gameplay is published.</li>
     </ul>
   </section>
 
-  <section id="terms">
-    <h2>Terms of Service</h2>
-    <p class="date">Last updated: November 9, 2026</p>
-    <ol>
-      <li>BF6 Clips is a tool for personal use only. It does not support accounts belonging to other users.</li>
-      <li>The YouTube features use the YouTube API Services. By using them you agree to the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>.</li>
-      <li>Only original content owned by the account holder is published, following the TikTok Community Guidelines and the rules of each platform.</li>
-      <li>The tool is provided as is, without warranties of any kind.</li>
-      <li>These terms may change. The current version is always the one on this page.</li>
-      <li>Contact: send a direct message to the BF6 Clips account on TikTok.</li>
-    </ol>
+  <section>
+    <h2>Your data</h2>
+    <p>BF6 Clips runs on your own computer. Access tokens and video data stay on your PC and are never sold or shared. Read the <a href="privacy.html">Privacy Policy</a> and the <a href="terms.html">Terms of Service</a>.</p>
   </section>
+  <footer>
+    <span>&copy; 2026 BF6 Clips</span>
+    <a href="privacy.html">Privacy Policy</a><a href="terms.html">Terms of Service</a>
+    <span>Contact: direct message to the BF6 Clips account on TikTok</span>
+  </footer>
 </main>
 </body>
 </html>
